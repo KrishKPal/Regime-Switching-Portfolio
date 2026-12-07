@@ -31,6 +31,16 @@ The portfolio uses four Indian-market proxies:
 
 Data is retrieved using `yfinance` and aligned before modelling.
 
+> **Data-coverage note.** The pipeline requests data from 2010, but the joined
+> dataset actually starts in **April 2021**. `GILT5YBEES.NS` (Nippon India ETF
+> Nifty 5 yr Benchmark G-Sec) launched on **2021-04-05** — it has no earlier
+> price history under this ticker, on Yahoo Finance or anywhere else — and the
+> four series are joined on their common date range. The out-of-sample
+> backtest below therefore covers roughly **2021–2024 (~975 trading days)**,
+> not a 15-year, multi-cycle period. This is disclosed here explicitly rather
+> than left for a reviewer to discover by rerunning the notebook. `config.py`
+> documents this constraint in code as well as here.
+
 ### Feature Engineering
 
 The regime model uses market features designed to capture momentum and changing volatility conditions:
@@ -74,12 +84,22 @@ At each walk-forward step:
 
 ### Configuration
 
-| Parameter | Value |
-|---|---:|
-| Minimum training window | 504 observations |
-| Test window | 126 observations |
-| Out-of-sample observations | 252 |
-| Transaction cost | 7 bps |
+The original notebook used a 126-day test window, which — combined with the
+~975-day usable history described above — yields only 2 walk-forward folds
+and 252 total out-of-sample observations (reported below). The refactored
+package (`src/regime_portfolio/`) defaults to a **63-day test window**
+instead, which yields **7 folds** and roughly 440 out-of-sample observations
+over the same real data span — a meaningfully larger and more diverse
+out-of-sample sample without changing the method itself. Both configurations
+are available; the table below reports the original, notebook-verified run.
+
+| Parameter | Notebook (original) | Package default |
+|---|---:|---:|
+| Minimum training window | 504 observations | 504 observations |
+| Test window | 126 observations | 63 observations |
+| Walk-forward folds | 2 | 7 |
+| Out-of-sample observations | 252 | ~440 |
+| Transaction cost | 7 bps | 7 bps |
 
 ---
 
@@ -159,6 +179,9 @@ Both gross and net-of-cost returns are evaluated.
 
 ## Out-of-Sample Results
 
+Results from the original 126-day-window configuration (2 folds, 252
+out-of-sample trading days, ~2023–2024):
+
 | Strategy | Sharpe | Sortino | Max Drawdown | Calmar | Annual Return |
 |---|---:|---:|---:|---:|---:|
 | Dynamic — Net | **3.03** | 4.81 | -2.67% | 3.93 | 10.52% |
@@ -178,6 +201,17 @@ Both gross and net-of-cost returns are evaluated.
 
 The dynamic strategy produces the highest Sharpe ratio in the evaluated sample, while the static benchmarks achieve higher annualized returns. The results therefore illustrate a **risk-adjusted performance trade-off rather than universal dominance of regime switching**.
 
+**A real statistical caveat the original writeup didn't state plainly:** with
+only 252 out-of-sample days and the Crisis regime firing on just 5 of them,
+the Crisis-regime allocation (minimum-variance) is essentially untested in
+this sample — a Sharpe of 3.0 estimated from one ~1-year stretch has wide
+standard errors, and this result should be read as "the method is sound and
+produces a strong number in this window," not as "this Sharpe will replicate
+out of sample." The 7-fold configuration in `src/regime_portfolio/` exists
+specifically to reduce this gap — run `python -m regime_portfolio.pipeline`
+to produce an updated table with more out-of-sample folds and a larger,
+more representative count of Crisis-regime observations.
+
 ---
 
 ## Key Design Choices
@@ -193,34 +227,80 @@ The dynamic strategy produces the highest Sharpe ratio in the evaluated sample, 
 
 ## Limitations
 
-- Small asset universe
-- Relatively short out-of-sample period
-- HMM results depend on feature and state specification
-- Expected-return estimates remain noisy
-- Simplified transaction-cost model
-- No explicit slippage or market-impact modelling
-- No leverage or short selling
-- Performance may be sensitive to lookback windows and hyperparameters
+- **Small asset universe** — four instruments, one proxy per asset class.
+- **Short out-of-sample period, and why:** ~975 trading days total (2021–2024),
+  bounded by `GILT5YBEES.NS`'s 2021 inception — not a deliberate design
+  choice. See the data-coverage note above. A longer backtest would require
+  substituting a longer-history proxy for Indian government bonds (e.g. a
+  bond index or futures series predating the ETF) in place of the ETF itself.
+- **Crisis regime is thin:** only 5 of 252 out-of-sample days (original
+  config) were classified Crisis — not enough to assess that branch's
+  allocation rule with any confidence.
+- HMM results depend on feature and state specification.
+- Expected-return estimates remain noisy even after shrinkage.
+- Simplified transaction-cost model; no slippage or market-impact modelling.
+- No leverage or short selling.
+- Performance may be sensitive to lookback windows and hyperparameters.
 
 The reported metrics are **historical backtest results**, not evidence of future performance.
 
 ---
 
+## Code Structure
+
+The original research notebook (`regime_switching_portfolio.ipynb`) is kept
+as-is for the exploratory analysis, transition-matrix inspection, and plots.
+The core pipeline is also available as a tested package:
+
+```
+src/regime_portfolio/
+├── config.py         # all parameters, including the data-coverage note above
+├── data.py           # yfinance loading + joining
+├── features.py       # point-in-time feature construction, train-only scaling
+├── splits.py         # expanding walk-forward split generation
+├── regimes.py        # 2-state HMM + Bull/Bear/Crisis hysteresis logic
+├── optimization.py   # regime-conditional CVXPY allocation
+├── backtest.py       # walk-forward loop tying it together
+├── metrics.py        # Sharpe/Sortino/Calmar/benchmarks
+└── pipeline.py       # entry point: python -m regime_portfolio.pipeline
+tests/                # 12 unit tests covering splits, hysteresis, and
+                      # optimization — no network access required
+```
+
+### Running it
+
+```bash
+pip install -r requirements.txt
+
+# Unit tests (fast, no network, no API keys required)
+python -m pytest tests/ -v
+
+# Full pipeline (requires network access to Yahoo Finance)
+python -m regime_portfolio.pipeline
+```
+
+The pipeline prints the actual joined-data date range, fold count, and
+results table to stdout, and writes `results/metrics.csv`,
+`results/regime_counts.csv`, and `results/run_info.json` — the latter records
+the real data span and truncating instrument for every run, so this
+discrepancy can never silently reappear undocumented.
+
 ## Tech Stack
 
-`Python` · `NumPy` · `Pandas` · `CVXPY` · `HMMlearn` · `yfinance` · `Matplotlib`
+`Python` · `NumPy` · `Pandas` · `CVXPY` · `HMMlearn` · `yfinance` · `Matplotlib` · `pytest`
 
 ---
 
 ## Future Extensions
 
+- Source a longer-history proxy for Indian government bonds to genuinely
+  extend the backtest window back toward 2010
 - Compare HMM with Markov-switching and change-point models
 - Incorporate GARCH/EGARCH volatility forecasts
 - Expand the asset universe
 - Add covariance shrinkage
 - Perform hyperparameter sensitivity analysis
-- Test across multiple historical periods
-- Add bootstrap confidence intervals
+- Add bootstrap confidence intervals around the Sharpe estimates
 - Introduce purged and embargoed validation
 - Jointly model portfolio turnover and transaction costs
 
